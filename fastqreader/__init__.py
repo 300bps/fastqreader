@@ -68,40 +68,60 @@ print(f"Total time: {end_time - start_time:.4f}")
 Simple usage example 2:
 -----------------------
 from fastqreader import FastqReader, FastqRecordError, FastqRecord, FastqShortRecord
+import sys
 import time
+
+print("Simple Usage Example 2 -- create a FastqRecord iterator and use it to read the sample FASTQ file.")
+print()
 
 # Create in a try/except block to catch any ValueError exceptions that may occur due to invalid file/filename
 try:
-fastq_file = "sample.fastq"
-reader = FastqReader(fastq_file, raise_on_record_error=True)
+    fastq_file = "sample.fastq"
+    print(f"Creating FastqReader iterator for FASTQ file: '{fastq_file}'.")
+    # Create the iterator to read the sample FASTQ file
+    reader = FastqReader(fastq_file, raise_on_record_error=True)
 
 except ValueError as err:
-# TODO: Handle errors while attempting to open the file here
-print("Error msg:", err)
-print("Error opening file. Check that the file exists and the name is valid.")
-sys.exit(-1)
+    # TODO: Handle errors while attempting to open the file here
+    print("Error msg:", err)
+    print("Error opening file. Check that the file exists and the name is valid.")
+    sys.exit(-1)
+
 
 # Context manager supported
 with reader as fq_reader:
-start_time = time.time()
+    # Starting timestamp
+    start_time = time.time()
 
-# If FastqReader created w/ 'raise_on_record_error' True, use try/except block to catch any FastqRecordErrors
-try:
-    # Read, return, and use each fastq record one-at-a-time
-    for record in fq_reader:
-        # TODO: Do work with records here
-        pass
+    # If FastqReader created w/ 'raise_on_record_error' True, use try/except block to catch any FastqRecordErrors
+    try:
+        # Read, return, and use each fastq record one-at-a-time
+        record: FastqRecord
+        for record_num, record in enumerate(fq_reader, start=1):
+            # TODO: Do work with records here
 
-except FastqRecordError as err:
-    # Do any record error handling here
-    # (Simply printing the exception for this example)
-    print(err)
+            # As an example, simply print record data
+            print()
+            print(f"[Record {record_num:d}]")
+            print("\t", record.header)
+            print("\t", record.sequence)
+            # Show accessing record.quality_header <-> record[2] as standard tuple using positional access
+            print("\t", record[2])
+            print("\t", record.quality)
+
+    except FastqRecordError as err:
+        # Do any record error handling here
+        # (Simply printing the exception for this example)
+        print(err)
+
 
 # Print final stats
+# Ending timestamp
 end_time = time.time()
-print("Number of records read: ", fq_reader.records_read)
+print()
+print("Total number of records read: ", fq_reader.records_read)
 print("Number of records with possible formatting errors: ", fq_reader.record_errors)
-print(f"Total time: {end_time - start_time:.4f}")
+print(f"Total time: {1000*(end_time - start_time):.3f}ms")
 """
 
 from collections import namedtuple
@@ -114,16 +134,29 @@ import zipfile
 __all__ = ["FastqReader", "FastqRecordError", "FastqRecord", "FastqShortRecord"]
 
 # Configuration options
-_INCLUDE_DEBUG_PRINTS = False       # Enable module debug prints for development
-
-
-# Represents data in a complete fastq record
-FastqRecord = namedtuple("FastqRecord", ["header", "seq", "plus", "quality"])
+_INCLUDE_DEBUG_PRINTS = False       # True-Enable module debug prints for development; False-Silence debug output
 
 
 
-# Represents JUST the header and sequence info in a fastq record
-FastqShortRecord = namedtuple("FastqShortRecord", ["header", "seq"])
+# Namedtuple that stores data from a complete fastq "read"/record
+FastqRecord = namedtuple("FastqRecord", ["header", "sequence", "quality_header", "quality"])
+"""
+FastqRecord: A namedtuple (also accessible as standard tuple (e.g. nt.header <-> nt[0])) storing a Fastq record.
+    :param header: The sequence identifier (as-read) of the erroneous record.
+    :param sequence: The raw sequence data (as-read) of the erroneous record.
+    :param quality_header: The quality header separator line (the '+' line) (as-read) of the erroneous record.
+    :param quality: The Phred quality scores (as-read) of the erroneous record.
+"""
+
+
+
+# Namedtuple that stores JUST the header and sequence info from a fastq "read"/record
+FastqShortRecord = namedtuple("FastqShortRecord", ["header", "sequence"])
+"""
+FastqShortRecord: A namedtuple (also accessible as tuple (e.g. nt.header <-> nt[0])) storing an ABRIDGED Fastq record.
+    :param header: The sequence identifier (as-read) of the erroneous record.
+    :param sequence: The raw sequence data (as-read) of the erroneous record.
+"""
 
 
 
@@ -146,15 +179,16 @@ class FastqReader(Iterator):
         """
         :param infile: Str or Path of the fastq file to read.
         :param raise_on_record_error:
-                    True - Raise ValueError exception for records that fail formatting checks;
+                    True - Raise FastqRecordError exception for records that fail formatting checks;
                     False - Ignore record formatting errors when possible
         :param return_shortrecords: True-Iterator returns FastqShortRecord; False-Iterator returns full FastqRecord
         """
 
-        # Set instance default values
+        # Set public interface instance values
         self.records_read = 0                                   # Count total number of records read during iteration
         self.record_errors = 0                                  # Count number of records with formatting issues
 
+        # Set instance default values
         self._infile = None
         self._is_open = False
         self._is_zipped = False
@@ -186,10 +220,10 @@ class FastqReader(Iterator):
         return
 
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator:
         """
-        Iterator protocol.
-        Initialize the iterator.
+        (Iterator protocol)
+        Initialize and return the iterator.
         :return: Iterator
         """
         if not self._is_open:
@@ -207,9 +241,9 @@ class FastqReader(Iterator):
 
     def __next__(self) -> [FastqRecord, FastqShortRecord]:
         """
-        Iterator protocol.
+        (Iterator protocol)
         Iterate returning the next record from the fastq file.
-        :return: Return a FastqShortRecord or FastqRecord determined by value of 'return_shortrecords' as object created.
+        :return: Return FastqShortRecord or FastqRecord determined by value of 'return_shortrecords' as object created.
         """
 
         def _readline_to_str(line: [bytes, str]) -> str:
@@ -229,12 +263,12 @@ class FastqReader(Iterator):
 
         # Attempt to read the 4 lines of the record (but don't rstrip until after check for EOF)
         header = _readline_to_str(self._current_file_handle.readline())
-        seq = _readline_to_str(self._current_file_handle.readline())
-        plus = _readline_to_str(self._current_file_handle.readline())
+        sequence = _readline_to_str(self._current_file_handle.readline())
+        quality_header = _readline_to_str(self._current_file_handle.readline())
         quality = _readline_to_str(self._current_file_handle.readline())
 
         # Test for EOF
-        is_eof = "" in (header, seq, plus, quality)
+        is_eof = "" in (header, sequence, quality_header, quality)
         if is_eof:
             # EOF, so attempt to close file
             if self._current_file_handle and not self._current_file_handle.closed:
@@ -259,8 +293,8 @@ class FastqReader(Iterator):
 
         # Basic protocol tests of record's data
         record_valid = True
-        record_valid &= header.startswith("@")          # Header should start with @
-        record_valid &= plus.startswith("+")            # 3rd line should start with plus
+        record_valid &= header.startswith("@")              # Header should start with @
+        record_valid &= quality_header.startswith("+")      # 3rd line should start with quality_header
 
 
         # Track read stats
@@ -268,25 +302,25 @@ class FastqReader(Iterator):
         if not record_valid:
             self.record_errors += 1
 
-            self._debug_print(f"Error #{self.record_errors:d}: Record #{self.records_read:d}" \
+            self._debug_print(f"Error #{self.record_errors:d}: Record #{self.records_read:d}"
                               f" may have a formatting error.\n\t(Record header: {header.strip():s})")
 
             # Raise exception on formatting error if requested to do so
             if self._raise_on_record_error:
-                err = FastqRecordError(self.records_read, header.rstrip("\n"), seq.rstrip("\n"),
-                                       plus.rstrip("\n"), quality.rstrip("\n"))
+                err = FastqRecordError(self.records_read, header.rstrip("\n"), sequence.rstrip("\n"),
+                                       quality_header.rstrip("\n"), quality.rstrip("\n"))
                 raise err
 
         # Strip the \n from each line and return the requested named tuple
         if self._return_shortrecords:
-            return FastqShortRecord(header.rstrip('\n'), seq.rstrip('\n'))
+            return FastqShortRecord(header.rstrip('\n'), sequence.rstrip('\n'))
 
-        return FastqRecord(header.rstrip('\n'), seq.rstrip('\n'), plus.rstrip('\n'), quality.rstrip('\n'))
+        return FastqRecord(header.rstrip('\n'), sequence.rstrip('\n'), quality_header.rstrip('\n'), quality.rstrip('\n'))
 
 
     def __enter__(self):
         """
-        Context manager protocol.
+        (Context manager protocol)
         (Nothing to do here since file already opened on object creation.)
         :return: This iterator
         """
@@ -298,9 +332,9 @@ class FastqReader(Iterator):
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         """
-        Context manager protocol.
-        (Ignore params)
+        (Context manager protocol)
         When used in a 'with' context block, automatically closes all open file handles when exiting context block.
+        Note: Params are ignored
         :return: False - bubble up any exceptions that may have occurred
         """
         # Attempt to close any open file handles
@@ -432,20 +466,27 @@ class FastqReader(Iterator):
 class FastqRecordError(ValueError):
     """
     Exception for reporting fastq file record formatting errors.
+
+    Public instance variables:
+        record_number - The (ones-based) index of the erroneous record in the fastq file.
+        header - The sequence identifier (as-read) of the erroneous record.
+        sequence - The raw sequence data (as-read) of the erroneous record.
+        quality_header - The quality header separator line (the '+' line) (as-read) of the erroneous record.
+        quality - The Phred quality scores (as-read) of the erroneous record.
     """
 
-    def __init__(self, record_number, header, seq, plus, quality):
+    def __init__(self, record_number, header, sequence, quality_header, quality):
         """
-        :param record_number: Record number (ones-based) of the erroneous record
-        :param header: Header of the erroneous record as-read
-        :param seq: Sequence data reported for the erroneous record
-        :param plus: The "plus" line
-        :param quality: The quality data reported for the erroneous record
+        :param record_number: The (ones-based) index of the erroneous record in the fastq file.
+        :param header: The sequence identifier (as-read) of the erroneous record.
+        :param sequence: The raw sequence data (as-read) of the erroneous record.
+        :param quality_header: The quality header separator line (the '+' line) (as-read) of the erroneous record.
+        :param quality: The Phred quality scores (as-read) of the erroneous record.
         """
         super().__init__(f"Error in record #{record_number}, header={header}")
 
         self.record_number = record_number
         self.header = header
-        self.seq = seq
-        self.plus = plus
+        self.sequence = sequence
+        self.quality_header = quality_header
         self.quality = quality
