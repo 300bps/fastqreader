@@ -23,7 +23,7 @@ Filetype / filename examples:
 -----------------------------
     Uncompressed text file: file.fq, file.fastq
     Gzip-compressed file: file.fq.gz, file.fq.gzip, file.fastq.gz, file.fastq.gzip
-    Zip-compressed file: file.fq.zip, file.fastq.zip
+    Zip-compressed file: file.zip, file.fq.zip, file.fastq.zip
 
 
 Simple usage example 1:
@@ -163,7 +163,7 @@ FastqShortRecord: A namedtuple (also accessible as tuple (e.g. nt.header <-> nt[
 class FastqReader(Iterator):
     """
     Fastq file reader iterable/iterator. Handles fastq files in the following formats as specified by extensions:
-        (text file -- ex: file.fq, file.fastq), (zip file -- ex: file.fq.zip, file.fastq.zip), and
+        (text file -- ex: file.fq, file.fastq), (zip file -- ex: file.zip, file.fq.zip, file.fastq.zip), and
         (gzip file -- ex: file.fq.gz, file.fq.gzip, file.fastq.gz, file.fastq.gzip)
 
     Public instance variables:
@@ -261,11 +261,25 @@ class FastqReader(Iterator):
                 raise TypeError("Data is neither bytes nor string.")
             return line
 
-        # Attempt to read the 4 lines of the record (but don't rstrip until after check for EOF)
-        header = _readline_to_str(self._current_file_handle.readline())
-        sequence = _readline_to_str(self._current_file_handle.readline())
-        quality_header = _readline_to_str(self._current_file_handle.readline())
-        quality = _readline_to_str(self._current_file_handle.readline())
+        try:
+            # Attempt to read the 4 lines of the record (but don't rstrip until after check for EOF)
+            header = _readline_to_str(self._current_file_handle.readline())
+            sequence = _readline_to_str(self._current_file_handle.readline())
+            quality_header = _readline_to_str(self._current_file_handle.readline())
+            quality = _readline_to_str(self._current_file_handle.readline())
+
+        except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError) as error:
+            # Error occurred with zip/gzip format read, or other read-related error
+            self._debug_print(f"Exception occurred during read iteration: {str(error)}.")
+
+            # Raise exception on formatting error if requested to do so
+            if self._raise_on_record_error:
+                self.records_read += 1
+                self.record_errors += 1
+                err = FastqRecordError(self.records_read, "", "", "", "")
+                raise err
+
+            raise StopIteration()
 
         # Test for EOF
         is_eof = "" in (header, sequence, quality_header, quality)
@@ -377,7 +391,7 @@ class FastqReader(Iterator):
             return
 
         # Handle opening 3) a zipped file
-        if self._zip_ext.casefold() in ['.zip']:
+        if self._zip_ext.casefold() in ['.zip'] and zipfile.is_zipfile(self._infile):
             self._debug_print(f"Opening zip file '{self._infile.name}'")
             self._zipfile = zipfile.ZipFile(self._infile, mode='r')     # Note: zipfile opens only in binary (not text)
 
@@ -390,8 +404,15 @@ class FastqReader(Iterator):
                         self._debug_print(f"Opening zip interior source '{p.name}'")
                         self._file_handles.append( self._zipfile.open(file, mode='r') )     # Note: only opens in binary (not text)
 
-            self._is_open = True
-            return
+            # Only successful if one or more file handles were added to _file_handles list.
+            if len(self._file_handles) > 0:
+                # Successful, so mark open and return
+                self._is_open = True
+                return
+
+            else:
+                # Unsuccessful, so close zip and fail out (below)
+                self._zipfile.close()
 
         # Error if valid type hasn't been handled
         self._debug_print(f"Error opening file '{self._infile.name}'")
@@ -407,7 +428,7 @@ class FastqReader(Iterator):
 
         filetype_error_str = f"Infile '{str(infile)}' needs a valid extension" \
                              f" ({', '.join(self.VALID_FILETYPE_EXTENSIONS)}) with optional zip extension" \
-                             f" ({', '.join(self.VALID_ZIP_EXTENSIONS)})."
+                             f" ({', '.join(self.VALID_ZIP_EXTENSIONS)}) or just (.zip) extension."
 
         # Is infile specified as a pathlib.Path?
         if not isinstance(infile, Path):
@@ -428,23 +449,26 @@ class FastqReader(Iterator):
         ext_iterator = iter(exts)
         try:
             # Get outer-most (first) extension
-            ext_to_test = next(ext_iterator)
+            ext_to_test = next(ext_iterator).casefold()
 
             # 1) Is file zipped/gzipped?
-            if ext_to_test.casefold() in self.VALID_ZIP_EXTENSIONS:
+            if ext_to_test in self.VALID_ZIP_EXTENSIONS:
                 self._is_zipped = True
                 self._zip_ext = ext_to_test
 
-                # Advance to next extension if zip/gzip extension present
-                ext_to_test = next(ext_iterator)
+                # Attempt to advance to next extension if present
+                ext_to_test = next(ext_iterator).casefold()
 
-            # 2) If not valid fastq extension (with or without optional zip), error out
-            if ext_to_test.casefold() not in self.VALID_FILETYPE_EXTENSIONS:
+            # 2) If not valid fastq extension (with or without optional gzip/zip), error out
+            if ext_to_test not in self.VALID_FILETYPE_EXTENSIONS:
                 return False, filetype_error_str
 
         # If iterator exhausts before expected extensions found, error out
         except StopIteration:
-            return False, filetype_error_str
+            # Zip is a special case - it can exist without a fastq filetype extension preceding it.
+            # Gzip must be preceded by fastq filetype extension, though.
+            if self._zip_ext != ".zip":
+                return False, filetype_error_str
 
         # If we get here, valid filename and type exists
         return True, ""

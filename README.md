@@ -23,7 +23,7 @@ FastqReader supports the context manager protocol and can be used in 'with' bloc
 #### Filetype / filename examples:
   * Uncompressed text file: file.fq, file.fastq
   * Gzip-compressed file: file.fq.gz, file.fq.gzip, file.fastq.gz, file.fastq.gzip
-  * Zip-compressed file: file.fq.zip, file.fastq.zip
+  * Zip-compressed file: file.zip, file.fq.zip, file.fastq.zip
 
 #### Simple usage example 1:
 ```
